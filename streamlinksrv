@@ -44,17 +44,21 @@ from collections import OrderedDict
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 
-
 try:
     from socks import __version__ as socks_version
 except ImportError:
     socks_version = "N/A"
 
 import streamlink.logger as logger
-from streamlink import PluginError, NoStreamsError, NoPluginError, StreamError
 from streamlink import Streamlink
 from streamlink import plugins
-from streamlink.exceptions import FatalPluginError
+from streamlink.exceptions import (
+    PluginError,
+    NoStreamsError,
+    NoPluginError,
+    StreamError,
+    FatalPluginError,
+)
 from streamlink import __version__ as streamlink_version
 from streamlink.options import Options
 from streamlink.utils.args import comma_list, comma_list_filter, filesize, keyvalue, num
@@ -63,7 +67,6 @@ from streamlink.stream.http import HTTPStream
 from streamlink.stream.ffmpegmux import MuxedStream
 from streamlink.stream.hls import HLSStream
 from streamlink.stream.dash import DASHStream
-
 
 try:
     from yt_dlp.version import __version__ as ytdl_version
@@ -93,26 +96,23 @@ DEFAULT_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML,
 
 # DM920 ULTIMATE OPTIMIZED CONFIG
 BUFFER_CONFIG = {
-    "DEFAULT_PREBUFFER": 32768,              # Increased for faster start
+    "DEFAULT_PREBUFFER": 32768,
     "STREAM_CHUNK_SIZE": 512 * 1024,
     "MAX_RETRIES": 3,
     "RETRY_DELAY": 0.5,
     "ENIGMA2_OPTIMIZED": True,
-    "STREAM_READ_TIMEOUT": 120,              # Increased
+    "STREAM_READ_TIMEOUT": 120,
     "WRITE_BUFFER_SIZE": 256 * 1024,
     "USE_NEON_OPTIMIZATIONS": True,
     "CACHE_SIZE": 2097152,
     "STREAM_TIMEOUT": 120,
     "HLS_TIMEOUT": 90,
     "HTTP_TIMEOUT": 60,
-    "HLS_SEGMENT_THREADS": 4,                # Reduced for less CPU
-    "STREAM_SEGMENT_THREADS": 4,             # Reduced for less CPU
-    "HLS_LIVE_EDGE": 5,                      # Increased for better stability
-    "HLS_SEGMENT_ATTEMPTS": 5,
+    "STREAM_SEGMENT_THREADS": 4,
     "STREAM_SEGMENT_ATTEMPTS": 5,
+    "HLS_LIVE_EDGE": 5,
     "HLS_PLAYLIST_RELOAD_ATTEMPTS": 10,
     "HLS_PLAYLIST_RELOAD_TIME": "3.0",
-    "HLS_SEGMENT_TIMEOUT": 20,
     "DASH_SEGMENT_THREADS": 4,
     "DASH_SEGMENT_ATTEMPTS": 3,
     "DASH_SEGMENT_TIMEOUT": 20,
@@ -121,9 +121,9 @@ BUFFER_CONFIG = {
     "SOCKET_RCVBUF": 2097152,
     "HTTP_POOL_CONNECTIONS": 30,
     "HTTP_POOL_MAXSIZE": 30,
-    "PREFETCH_SEGMENTS": True,
-    "PREFETCH_COUNT": 3,
-    "ENABLE_PARALLEL_PARSING": False,        # Disabled - caused hickups
+    "PREFETCH_SEGMENTS": False,
+    "PREFETCH_COUNT": 0,
+    "ENABLE_PARALLEL_PARSING": False,
 }
 
 GLOBAL_STREAMLINK = None
@@ -242,7 +242,9 @@ def get_dynamic_buffer_config(stream_type=None, bitrate=None):
 
 
 def apply_universal_stream_optimizations(stream, session=None):
-    """Apply universal optimizations to any stream object"""
+    """Apply universal optimizations to any stream object.
+    Only uses public Streamlink APIs and session options.
+    """
     if not session:
         session = stream.session if hasattr(stream, 'session') else None
     if not session:
@@ -255,46 +257,30 @@ def apply_universal_stream_optimizations(stream, session=None):
     except Exception:
         pass
 
+    # Use unified stream-segment-* options only (HLS/DASH deprecated variants removed)
     if isinstance(stream, HLSStream):
         session.set_option("hls-live-edge", BUFFER_CONFIG["HLS_LIVE_EDGE"])
-        session.set_option("hls-segment-threads", BUFFER_CONFIG["HLS_SEGMENT_THREADS"])
-        session.set_option("hls-segment-attempts", BUFFER_CONFIG["HLS_SEGMENT_ATTEMPTS"])
-        session.set_option("hls-segment-timeout", BUFFER_CONFIG["HLS_SEGMENT_TIMEOUT"])
+        session.set_option("stream-segment-threads", BUFFER_CONFIG["STREAM_SEGMENT_THREADS"])
+        session.set_option("stream-segment-attempts", BUFFER_CONFIG["STREAM_SEGMENT_ATTEMPTS"])
+        session.set_option("stream-timeout", BUFFER_CONFIG["STREAM_TIMEOUT"])
         session.set_option("hls-playlist-reload-attempts", BUFFER_CONFIG["HLS_PLAYLIST_RELOAD_ATTEMPTS"])
         session.set_option("hls-playlist-reload-time", BUFFER_CONFIG["HLS_PLAYLIST_RELOAD_TIME"])
-        session.set_option("hls-segment-stream-data", True)
-
-        if BUFFER_CONFIG["PREFETCH_SEGMENTS"]:
-            try:
-                if hasattr(stream, 'fetch_playlist'):
-                    stream.fetch_playlist()
-                    LOGGER.debug("HLS playlist prefetched")
-                if hasattr(stream, 'reader') and hasattr(stream.reader, 'prefetch'):
-                    stream.reader.prefetch(BUFFER_CONFIG["PREFETCH_COUNT"])
-                    LOGGER.debug("HLS segments prefetched: %d", BUFFER_CONFIG["PREFETCH_COUNT"])
-            except Exception as e:
-                LOGGER.debug("HLS prefetch skipped: %s", str(e))
+        # Prefetch logic removed (relied on non-public internals)
 
     elif isinstance(stream, DASHStream):
-        session.set_option("dash-segment-threads", BUFFER_CONFIG["DASH_SEGMENT_THREADS"])
-        session.set_option("dash-segment-attempts", BUFFER_CONFIG["DASH_SEGMENT_ATTEMPTS"])
-        session.set_option("dash-segment-timeout", BUFFER_CONFIG["DASH_SEGMENT_TIMEOUT"])
-
-        if BUFFER_CONFIG["PREFETCH_SEGMENTS"]:
-            try:
-                if hasattr(stream, 'fetch_manifest'):
-                    stream.fetch_manifest()
-                    LOGGER.debug("DASH manifest prefetched")
-            except Exception as e:
-                LOGGER.debug("DASH prefetch skipped: %s", str(e))
+        session.set_option("stream-segment-threads", BUFFER_CONFIG["DASH_SEGMENT_THREADS"])
+        session.set_option("stream-segment-attempts", BUFFER_CONFIG["DASH_SEGMENT_ATTEMPTS"])
+        session.set_option("stream-timeout", BUFFER_CONFIG["STREAM_TIMEOUT"])
 
     elif isinstance(stream, HTTPStream):
-        session.set_option("http-timeout", BUFFER_CONFIG["HTTP_TIMEOUT"])
         session.set_option("stream-timeout", BUFFER_CONFIG["STREAM_TIMEOUT"])
+        session.set_option("http-timeout", BUFFER_CONFIG["HTTP_TIMEOUT"])
 
 
 def parse_streams_parallel(streamlink, stream_objects):
-    """Parse multiple streams in parallel for faster startup"""
+    """Parse multiple streams in parallel for faster startup.
+    Kept for potential future use; disabled by config.
+    """
     if not BUFFER_CONFIG["ENABLE_PARALLEL_PARSING"]:
         return None
 
@@ -401,15 +387,12 @@ def optimize_stream(streamlink, args):
     except Exception:
         pass
 
-    streamlink.set_option("hls-segment-threads", BUFFER_CONFIG["HLS_SEGMENT_THREADS"])
+    # Unified stream options only
     streamlink.set_option("stream-segment-threads", BUFFER_CONFIG["STREAM_SEGMENT_THREADS"])
-    streamlink.set_option("hls-live-edge", BUFFER_CONFIG["HLS_LIVE_EDGE"])
-    streamlink.set_option("hls-segment-attempts", BUFFER_CONFIG["HLS_SEGMENT_ATTEMPTS"])
     streamlink.set_option("stream-segment-attempts", BUFFER_CONFIG["STREAM_SEGMENT_ATTEMPTS"])
-    streamlink.set_option("hls-segment-timeout", BUFFER_CONFIG["HLS_SEGMENT_TIMEOUT"])
+    streamlink.set_option("hls-live-edge", BUFFER_CONFIG["HLS_LIVE_EDGE"])
     streamlink.set_option("hls-playlist-reload-attempts", BUFFER_CONFIG["HLS_PLAYLIST_RELOAD_ATTEMPTS"])
     streamlink.set_option("hls-playlist-reload-time", BUFFER_CONFIG["HLS_PLAYLIST_RELOAD_TIME"])
-    streamlink.set_option("hls-segment-stream-data", True)
 
     if total_mem_mb < 512:
         streamlink.set_option("ringbuffer-size", 1024 * 1024)
@@ -420,7 +403,6 @@ def optimize_stream(streamlink, args):
     os.environ["FFMPEG_NEON_OPT"] = "2"
 
     streamlink.set_option("stream-timeout", BUFFER_CONFIG["STREAM_TIMEOUT"])
-    streamlink.set_option("hls-timeout", BUFFER_CONFIG["HLS_TIMEOUT"])
     streamlink.set_option("http-timeout", BUFFER_CONFIG["HTTP_TIMEOUT"])
 
     try:
@@ -443,9 +425,9 @@ def optimize_stream(streamlink, args):
     except Exception:
         pass
 
-    LOGGER.debug("DM920 optimizations: threads=%d, NEON=enabled, timeouts=%d/%d/%d",
-                 BUFFER_CONFIG["HLS_SEGMENT_THREADS"], BUFFER_CONFIG["STREAM_TIMEOUT"],
-                 BUFFER_CONFIG["HLS_TIMEOUT"], BUFFER_CONFIG["HTTP_TIMEOUT"])
+    LOGGER.debug("DM920 optimizations: threads=%d, NEON=enabled, timeouts=%d/%d",
+                 BUFFER_CONFIG["STREAM_SEGMENT_THREADS"], BUFFER_CONFIG["STREAM_TIMEOUT"],
+                 BUFFER_CONFIG["HTTP_TIMEOUT"])
 
 
 def test_stream(plugin, args, stream):
@@ -466,7 +448,6 @@ def test_stream(plugin, args, stream):
             bitrate = getattr(stream, "bitrate", None)
             is_fhd = is_fhd_stream(bitrate, stream_type)
 
-            # Ultimate prebuffer settings
             if is_fhd:
                 prebuffer_size = 65536
             else:
@@ -622,7 +603,6 @@ def build_parser():
         Features:
         - Universal stream optimizations
         - Parallel stream parsing
-        - Prefetch support
         - NEON SIMD optimizations for Cortex-A15
         - Dual-core scheduling
         - Hardcoded for DM920 (no detection overhead)
@@ -922,16 +902,14 @@ def create_fresh_streamlink_session():
     except Exception:
         pass
 
+    # Unified stream options only (deprecated HLS-specific variants removed)
     session.set_option("hls-live-edge", BUFFER_CONFIG["HLS_LIVE_EDGE"])
-    session.set_option("hls-segment-threads", BUFFER_CONFIG["HLS_SEGMENT_THREADS"])
     session.set_option("stream-segment-threads", BUFFER_CONFIG["STREAM_SEGMENT_THREADS"])
-    session.set_option("hls-segment-attempts", BUFFER_CONFIG["HLS_SEGMENT_ATTEMPTS"])
-    session.set_option("hls-segment-timeout", BUFFER_CONFIG["HLS_SEGMENT_TIMEOUT"])
+    session.set_option("stream-segment-attempts", BUFFER_CONFIG["STREAM_SEGMENT_ATTEMPTS"])
     session.set_option("hls-playlist-reload-attempts", BUFFER_CONFIG["HLS_PLAYLIST_RELOAD_ATTEMPTS"])
     session.set_option("hls-playlist-reload-time", BUFFER_CONFIG["HLS_PLAYLIST_RELOAD_TIME"])
     session.set_option("ringbuffer-size", BUFFER_CONFIG["CACHE_SIZE"])
     session.set_option("stream-timeout", BUFFER_CONFIG["STREAM_TIMEOUT"])
-    session.set_option("hls-segment-stream-data", True)
     return session
 
 
@@ -1299,7 +1277,7 @@ def start():
     LOGGER.info("Settings: prebuffer=%dKB, chunks=%dKB, threads=%d, live-edge=%d",
                 BUFFER_CONFIG["DEFAULT_PREBUFFER"]//1024,
                 BUFFER_CONFIG["STREAM_CHUNK_SIZE"]//1024,
-                BUFFER_CONFIG["HLS_SEGMENT_THREADS"],
+                BUFFER_CONFIG["STREAM_SEGMENT_THREADS"],
                 BUFFER_CONFIG["HLS_LIVE_EDGE"])
     LOGGER.info("User-Agent: %s", DEFAULT_USER_AGENT)
     PARSER = build_parser()
