@@ -5,7 +5,7 @@
 # License: GPLv2+
 #
 
-__version__ = "8.6.3"
+__version__ = "8.7.0"
 __optparserversion__ = "0.4.0"
 
 import argparse
