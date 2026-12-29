@@ -313,32 +313,6 @@ def parse_streams_parallel(streamlink, stream_objects):
     return streams if streams else None
 
 
-class Streamlink2(Streamlink):
-    _loaded_plugins = None
-
-    def load_builtin_plugins(self):
-        if self.__class__._loaded_plugins is not None:
-            self._update_loaded_plugins()
-        else:
-            self.load_plugins(plugins.__path__[0])
-            if os.path.isdir(PLUGINS_DIR):
-                self.load_ext_plugins([PLUGINS_DIR])
-            self.__class__._loaded_plugins = self.plugins.copy()
-
-    def _update_loaded_plugins(self):
-        self.plugins = self.__class__._loaded_plugins.copy()
-        for plugin in self.plugins:
-            plugin.session = self
-
-    def load_ext_plugins(self, dirs):
-        dirs = [os.path.expanduser(d) for d in dirs]
-        for directory in dirs:
-            if os.path.isdir(directory):
-                self.load_plugins(directory)
-            else:
-                LOGGER.warning("Plugin path {0} does not exist or is not a directory!".format(directory))
-
-
 @contextmanager
 def ignored(*exceptions):
     try:
@@ -395,6 +369,7 @@ def optimize_stream(streamlink, args):
     os.environ["FFMPEG_NEON_OPT"] = "2"
 
     streamlink.set_option("stream-timeout", BUFFER_CONFIG["STREAM_TIMEOUT"])
+    streamlink.set_option("stream-segment-timeout", BUFFER_CONFIG["DASH_SEGMENT_TIMEOUT"])
     streamlink.set_option("http-timeout", BUFFER_CONFIG["HTTP_TIMEOUT"])
 
     try:
@@ -700,8 +675,6 @@ def setupTransportOpts(streamlink, args):
         streamlink.set_option("hls-duration", args.hls_duration)
     if args.hls_live_restart:
         streamlink.set_option("hls-live-restart", args.hls_live_restart)
-    if args.hds_live_edge:
-        streamlink.set_option("hds-live-edge", args.hds_live_edge)
     if args.http_add_audio:
         streamlink.set_option("http-add-audio", args.http_add_audio)
     if args.ringbuffer_size:
@@ -721,17 +694,15 @@ def setupTransportOpts(streamlink, args):
     if hasattr(args, 'hds_timeout') and args.hds_timeout:
         streamlink.set_option("hds-timeout", args.hds_timeout)
     if hasattr(args, 'hls_segment_attempts') and args.hls_segment_attempts:
-        streamlink.set_option("hls-segment-attempts", args.hls_segment_attempts)
+        streamlink.set_option("stream-segment-attempts", int(args.hls_segment_attempts))
     if hasattr(args, 'hls_segment_threads') and args.hls_segment_threads:
-        streamlink.set_option("hls-segment-threads", args.hls_segment_threads)
+        streamlink.set_option("stream-segment-threads", int(args.hls_segment_threads))
     if hasattr(args, 'hls_segment_timeout') and args.hls_segment_timeout:
-        streamlink.set_option("hls-segment-timeout", args.hls_segment_timeout)
+        streamlink.set_option("stream-segment-timeout", float(args.hls_segment_timeout))
     if hasattr(args, 'hls_timeout') and args.hls_timeout:
-        streamlink.set_option("hls-timeout", args.hls_timeout)
+        streamlink.set_option("stream-timeout", float(args.hls_timeout))
     if hasattr(args, 'http_stream_timeout') and args.http_stream_timeout:
-        streamlink.set_option("http-stream-timeout", args.http_stream_timeout)
-    if hasattr(args, 'rtmp_timeout') and args.rtmp_timeout:
-        streamlink.set_option("rtmp-timeout", args.rtmp_timeout)
+        streamlink.set_option("stream-timeout", float(args.http_stream_timeout))
     if args.stream_segment_attempts:
         streamlink.set_option("stream-segment-attempts", args.stream_segment_attempts)
     if args.stream_segment_threads:
@@ -756,7 +727,7 @@ def setupTransportOpts(streamlink, args):
     if args.ffmpeg_copyts:
         streamlink.set_option("ffmpeg-copyts", True)
     if args.ffmpeg_start_at_zero:
-        streamlink.set_option("ffmpeg-start-at-zero", False)
+        streamlink.set_option("ffmpeg-start-at-zero", True)
     if args.mux_subtitles:
         streamlink.set_option("mux-subtitles", args.mux_subtitles)
     streamlink.set_option("subprocess-errorlog", args.subprocess_errorlog)
@@ -776,7 +747,7 @@ def setupHttpSession(streamlink, args):
     cookie_file = os.path.expanduser(XDG_CONFIG_HOME + "/streamlink/cookies.txt")
     if not args.http_cookie and os.path.isfile(cookie_file):
         try:
-            streamlink.set_option("http-cookie-file", cookie_file)
+            streamlink.set_option("http-cookies-files", [cookie_file])
             LOGGER.info("Auto-loaded cookie file: %s", cookie_file)
         except Exception:
             pass
@@ -811,13 +782,14 @@ def setup_plugin_args(streamlink):
     return True
 
 
-def setup_plugin_options(streamlink, plugin, args, pluginname):
-    if not plugin.arguments:
+def setup_plugin_options(streamlink, pluginclass, args, pluginname):
+    plugin_arguments = pluginclass.arguments
+    if not plugin_arguments:
         return Options()
     defaults = {}
     values = {}
     required = {}
-    for parg in plugin.arguments:
+    for parg in plugin_arguments:
         defaults[parg.dest] = parg.default
         if parg.options.get("help") == argparse.SUPPRESS:
             continue
@@ -827,7 +799,7 @@ def setup_plugin_options(streamlink, plugin, args, pluginname):
             required[parg.name] = parg
         if parg.required or value:
             try:
-                for rparg in plugin.arguments.requires(parg.name):
+                for rparg in plugin_arguments.requires(parg.name):
                     required[rparg.name] = rparg
             except RuntimeError:
                 PARSER.error(f"{pluginname} plugin has a configuration error")
@@ -838,6 +810,7 @@ def setup_plugin_options(streamlink, plugin, args, pluginname):
 
 
 def setup_config_files(streamlink, url):
+    """Resolve the plugin without constructing it before parsing plugin options."""
     config_files = []
     pluginclass = None
     resolved_url = None
@@ -849,9 +822,7 @@ def setup_config_files(streamlink, url):
     for config_file in filter(os.path.isfile, CONFIG_FILES):
         config_files.append(config_file)
         break
-    if pluginclass and resolved_url:
-        return (config_files, pluginclass(streamlink, resolved_url), pluginname)
-    return (config_files, None, pluginname)
+    return config_files, pluginclass, resolved_url, pluginname
 
 
 def setup_args(arglist, config_files=[], ignore_unknown=False):
@@ -864,7 +835,10 @@ def setup_args(arglist, config_files=[], ignore_unknown=False):
 
 
 def create_fresh_streamlink_session():
-    session = Streamlink2()
+    # Eager loading makes plugin-specific argparse options available per request.
+    session = Streamlink(plugins_lazy=False)
+    if os.path.isdir(PLUGINS_DIR):
+        session.plugins.load_path(PLUGINS_DIR)
 
     try:
         if hasattr(session, 'http') and hasattr(session.http, 'headers'):
@@ -899,6 +873,7 @@ def create_fresh_streamlink_session():
     session.set_option("hls-playlist-reload-time", BUFFER_CONFIG["HLS_PLAYLIST_RELOAD_TIME"])
     session.set_option("ringbuffer-size", BUFFER_CONFIG["CACHE_SIZE"])
     session.set_option("stream-timeout", BUFFER_CONFIG["STREAM_TIMEOUT"])
+    session.set_option("stream-segment-timeout", BUFFER_CONFIG["DASH_SEGMENT_TIMEOUT"])
     return session
 
 
@@ -907,6 +882,8 @@ def Stream(streamlink, http, url, argstr, quality):
     fd = None
     not_stream_opened = True
     plugin = None
+    pluginclass = None
+    resolved_url = None
     pluginname = ""
     stream_name = None
     requested_streams = []
@@ -915,7 +892,7 @@ def Stream(streamlink, http, url, argstr, quality):
         if PARSER:
             if not PLUGIN_ARGS:
                 PLUGIN_ARGS = setup_plugin_args(streamlink)
-            config_files, plugin, pluginname = setup_config_files(streamlink, url)
+            config_files, pluginclass, resolved_url, pluginname = setup_config_files(streamlink, url)
             if config_files or argstr:
                 arglist = argsplit(argstr[0]) if argstr and argstr[0] else []
                 try:
@@ -932,27 +909,21 @@ def Stream(streamlink, http, url, argstr, quality):
                     setupHttpSession(streamlink, args)
                     setupTransportOpts(streamlink, args)
                     optimize_stream(streamlink, args)
-        if not plugin:
+        if not pluginclass:
             cache = PLUGIN_CACHE.get(url)
-
             if cache:
                 pluginname, pluginclass, resolved_url = cache
             else:
-                pluginname, pluginclass, resolved_url = \
-                    streamlink.resolve_url(url)
-
+                pluginname, pluginclass, resolved_url = streamlink.resolve_url(url)
                 if len(PLUGIN_CACHE) >= 512:
                     PLUGIN_CACHE.popitem(last=False)
+                PLUGIN_CACHE[url] = (pluginname, pluginclass, resolved_url)
 
-                PLUGIN_CACHE[url] = (
-                    pluginname,
-                    pluginclass,
-                    resolved_url
-                )
-            plugin = pluginclass(streamlink, resolved_url)
-        if PARSER and PLUGIN_ARGS and args:
-            setup_plugin_options(streamlink, plugin, args, pluginname)
+        plugin_options = Options()
+        if PARSER and PLUGIN_ARGS and args and pluginclass:
+            plugin_options = setup_plugin_options(streamlink, pluginclass, args, pluginname)
             log_current_arguments(streamlink, args, url, quality)
+        plugin = pluginclass(streamlink, resolved_url, options=plugin_options)
         LOGGER.info("Found plugin %s for URL %s", pluginname, url)
         if args:
             streams = plugin.streams(stream_types=args.stream_types, sorting_excludes=args.stream_sorting_excludes)
