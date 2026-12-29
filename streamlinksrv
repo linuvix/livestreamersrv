@@ -474,6 +474,7 @@ def sendHeaders(http, status=200, type="video/mp4", content_length=None):
         http.send_header("Content-Length", str(content_length))
     http.send_header("Connection", "close")
     http.send_header("Cache-Control", "no-cache")
+    http.send_header("Keep-Alive", "timeout=5, max=100")
     http.end_headers()
 
 
